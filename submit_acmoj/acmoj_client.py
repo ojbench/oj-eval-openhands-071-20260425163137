@@ -64,8 +64,13 @@ class ACMOJClient:
 
         except requests.exceptions.RequestException as e:
             print(f"API Request failed: {e}")
-            if 'response' in locals() and response:
-                print(f"Response text: {response.text}")
+            try:
+                if 'response' in locals() and response is not None:
+                    print(f"Response text: {response.text}")
+                elif hasattr(e, 'response') and e.response is not None:
+                    print(f"Response text: {e.response.text}")
+            except Exception:
+                pass
             return None
 
     def _save_submission_id(self, submission_id):
@@ -92,11 +97,29 @@ class ACMOJClient:
         return result
 
     def submit_code(self, problem_id: int, language: str, code_text: str) -> Optional[Dict]:
-        data = {"language": language, "code": code_text}
+        data = {"language": language, "code": code_text, "filename": "src.hpp"}
         result = self._make_request("POST", f"/problem/{problem_id}/submit", data=data)
         if result and 'id' in result:
             self._save_submission_id(result['id'])
         return result
+
+    def submit_file(self, problem_id: int, language: str, file_path: str) -> Optional[Dict]:
+        url = f"{self.api_base}/problem/{problem_id}/submit"
+        try:
+            with open(file_path, 'rb') as f:
+                files = {"file": (os.path.basename(file_path), f, "application/octet-stream")}
+                data = {"language": language}
+                response = requests.post(url, headers={k:v for k,v in self.headers.items() if k != "Content-Type"}, files=files, data=data, timeout=20, proxies={"https": None, "http": None})
+                response.raise_for_status()
+                result = response.json()
+                if result and 'id' in result:
+                    self._save_submission_id(result['id'])
+                return result
+        except requests.exceptions.RequestException as e:
+            print(f"API Request failed (multipart): {e}")
+            if 'response' in locals() and response is not None:
+                print(f"Response text: {response.text}")
+            return None
 
     def get_submission_detail(self, submission_id: int) -> Optional[Dict]:
         return self._make_request("GET", f"/submission/{submission_id}")
@@ -137,17 +160,22 @@ def main():
     client = ACMOJClient(args.token)
 
     if args.command == "submit":
-        try:
-            with open(args.code_file, 'r', encoding='utf-8') as f:
-                code_text = f.read()
-        except FileNotFoundError:
-            print(f"Error: Code file not found at {args.code_file}")
-            exit(1)
-        except Exception as e:
-            print(f"Error: Failed to read code file: {e}")
-            exit(1)
-
-        result = client.submit_code(args.problem_id, args.language, code_text)
+        if args.language.lower() == 'git':
+            result = client.submit_git(args.problem_id, args.code_file)
+        else:
+            # Try multipart upload first, fallback to form body
+            result = client.submit_file(args.problem_id, args.language, args.code_file)
+            if result is None:
+                try:
+                    with open(args.code_file, 'r', encoding='utf-8') as f:
+                        code_text = f.read()
+                except FileNotFoundError:
+                    print(f"Error: Code file not found at {args.code_file}")
+                    exit(1)
+                except Exception as e:
+                    print(f"Error: Failed to read code file: {e}")
+                    exit(1)
+                result = client.submit_code(args.problem_id, args.language, code_text)
 
     elif args.command == "status":
         result = client.get_submission_detail(args.submission_id)
